@@ -53,6 +53,7 @@
                 <div class="lf-dropdown-item" @onclick="async () => { CloseMenus(); await ClearConnectionLabels(); }">🧹 Clear Connection Labels</div>
                 <div class="lf-dropdown-item" @onclick="() => { BreakAllConnections(); CloseMenus(); }">🔗 Break All Connections</div>
                 <div class="lf-dropdown-item" @onclick="() => { RejoinAllConnections(); CloseMenus(); }">🔗 Rejoin All Connections</div>
+                <div class="lf-dropdown-item" @onclick="() => { TidyBreakTags(); CloseMenus(); }">🪄 Tidy Connection Tags</div>
                 <div class="lf-dropdown-sep"></div>
                 <div class="lf-dropdown-item" @onclick='() => { AlignSelected("left"); CloseMenus(); }'>⇤ Align Left</div>
                 <div class="lf-dropdown-item" @onclick='() => { AlignSelected("right"); CloseMenus(); }'>⇥ Align Right</div>
@@ -2484,6 +2485,113 @@
         if (broken.Count == 0) return;
         PushUndoSnapshot();
         foreach (var l in broken) SetLinkBroken(l, false);
+    }
+
+    // Tools -> Tidy Connection Tags: re-lay the broken-connection tag blocks so they stop
+    // sitting on top of each other.
+    //
+    // Each tag is first placed relative to its OWN port, and nothing coordinates two tags
+    // whose ports face each other across the same gap — a source's right side and a sink's
+    // left side both drop their block into that one corridor, so after Break All they can
+    // land on the same spot. This walks them left to right and gives each one the nearest
+    // free place off its port — see TagSlots for what "nearest" means — treating device
+    // blocks and every tag already placed as occupied.
+    //
+    // With tag blocks selected it moves only those and leaves the rest as obstacles, so one
+    // crowded corner can be fixed without disturbing a layout that's already by hand.
+    // A single undo step either way.
+    private void TidyBreakTags()
+    {
+        var all = _diagram.Nodes.OfType<BreakTagNode>().Where(t => TagPort(t) != null).ToList();
+        if (all.Count == 0) return;
+        var move = all.Where(t => t.Selected).ToList();
+        if (move.Count == 0) move = all;
+
+        PushUndoSnapshot();
+
+        // Boxes a tag has to clear: device blocks, the things printed on the sheet, and any
+        // tag we aren't moving. Box and Line annotations are deliberately NOT in here —
+        // a Box is usually a grouping drawn AROUND a run of equipment, so one of them can
+        // cover most of the sheet, and treating it as occupied would push every tag out
+        // past the drawing instead of into the gap beside its port.
+        var taken = new List<Box>();
+        foreach (var n in _diagram.Nodes)
+        {
+            if (n is BoxNode or LineNode) continue;
+            if (n is ConnectionLabelNode) continue;   // hidden while its connection is broken
+            if (n is BreakTagNode bt && move.Contains(bt)) continue;
+            var (w, h) = NodeExtent(n);
+            if (w > 0 && h > 0) taken.Add(new Box(n.Position.X, n.Position.Y, w, h));
+        }
+
+        foreach (var tag in move
+                     .OrderBy(t => TagPort(t)!.Parent.Position.X)
+                     .ThenBy(t => PortCenterY(TagPort(t)!)))
+        {
+            var port = TagPort(tag)!;
+            var (tw, th) = NodeExtent(tag);
+            double px = (port.Position?.X ?? port.Parent.Position.X) + (port.Size?.Width / 2 ?? 0);
+            double py = PortCenterY(port);
+            bool left = port.Alignment == PortAlignment.Left;
+
+            const double gap = 40;      // clear space between the device edge and the block
+            double colStep = tw + 16;   // how far out the next column sits
+            double rowStep = th + 6;    // how far a block steps up or down
+
+            // Take the first free spot in that order. Falls back to straight out if the
+            // whole neighborhood is full — better a readable overlap than a block flung
+            // off the drawing.
+            var chosen = new Box(left ? px - gap - tw : px + gap, py - th / 2, tw, th);
+            foreach (var (col, row) in TagSlots)
+            {
+                var box = new Box(
+                    left ? px - gap - tw - col * colStep : px + gap + col * colStep,
+                    py - th / 2 + row * rowStep, tw, th);
+                if (taken.Any(o => box.Hits(o))) continue;
+                chosen = box;
+                break;
+            }
+
+            tag.SetPosition(chosen.X, chosen.Y);
+            taken.Add(chosen);
+        }
+
+        foreach (var tag in move)
+        {
+            tag.Refresh();
+            tag.OwnerLink?.SrcStub?.Refresh();
+            tag.OwnerLink?.TgtStub?.Refresh();
+        }
+        StateHasChanged();
+    }
+
+    // Where to try putting a tag block, as (columns further out, rows up or down) from
+    // straight off its port, best first. A column and a row count the same here even
+    // though a column is the wider step: stepping out keeps a block level with its port
+    // and lines the blocks up in columns, which is how a drawing is read, while sliding
+    // far up or down the side of a device to save a few pixels just looks scattered.
+    private static readonly (int Col, int Row)[] TagSlots =
+        (from col in Enumerable.Range(0, 10)
+         from row in Enumerable.Range(-20, 41)
+         orderby col * col + row * row, Math.Abs(row), row
+         select (col, row)).ToArray();
+
+    private readonly record struct Box(double X, double Y, double W, double H)
+    {
+        public bool Hits(Box o) => X < o.X + o.W && X + W > o.X && Y < o.Y + o.H && Y + H > o.Y;
+    }
+
+    private static double PortCenterY(PortModel port) =>
+        (port.Position?.Y ?? port.Parent.Position.Y + 40) + (port.Size?.Height / 2 ?? 0);
+
+    // Rendered size where the diagram has measured one. A tag block that has never been
+    // on screen has no Size yet, so estimate from its text — the CSS is 2px borders,
+    // 8px side padding and a 10px/1.5 line.
+    private static (double W, double H) NodeExtent(NodeModel n)
+    {
+        if (n.Size is { } s && s.Width > 0 && s.Height > 0) return (s.Width, s.Height);
+        if (n is BreakTagNode t) return (20 + 5.6 * t.Text.Length, 23);
+        return (0, 0);
     }
 
     // --- Align / distribute the selected blocks (Tools menu) ---
