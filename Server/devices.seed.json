@@ -1789,7 +1789,7 @@
   {
     "manufacturer": "Crestron",
     "model": "SAROS IC6T-W-T-EACH",
-    "category": "Speakers",
+    "category": "Speaker",
     "ports": [
       {
         "name": "Audio In",
@@ -2673,16 +2673,58 @@
   {
     "manufacturer": "Crestron",
     "model": "SFP-10G-SR",
-    "category": "Transceiver",
+    "category": "SFP Modules",
     "ports": [
       {
-        "name": "SFP+ Host",
+        "name": "Fiber ",
         "type": "Network",
         "direction": "Universal"
       },
       {
-        "name": "LC Duplex",
-        "type": "Fiber",
+        "name": "To Switch",
+        "type": "SFP Port",
+        "direction": "In"
+      }
+    ]
+  },
+  {
+    "manufacturer": "LG",
+    "model": "43UR340C9UD",
+    "category": "Display",
+    "ports": [
+      {
+        "name": "HDMI 1",
+        "type": "HDMI",
+        "direction": "In"
+      },
+      {
+        "name": "HDMI 2",
+        "type": "HDMI",
+        "direction": "In"
+      },
+      {
+        "name": "RS232 IN",
+        "type": "SERIAL",
+        "direction": "In"
+      },
+      {
+        "name": "CABLE IN",
+        "type": "COAX",
+        "direction": "In"
+      },
+      {
+        "name": "USB",
+        "type": "USB",
+        "direction": "Universal"
+      },
+      {
+        "name": "OPTICAL OUT",
+        "type": "AUDIO",
+        "direction": "Out"
+      },
+      {
+        "name": "LAN",
+        "type": "LAN",
         "direction": "Universal"
       }
     ]
