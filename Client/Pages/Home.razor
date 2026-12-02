@@ -75,6 +75,7 @@
                 <div class="lf-dropdown-item" @onclick="async () => { await ExportHtml(); CloseMenus(); }">🌐 Export HTML</div>
                 <div class="lf-dropdown-item" @onclick="async () => { await ExportCableSchedule(); CloseMenus(); }">🧾 Cable Schedule (CSV)</div>
                 <div class="lf-dropdown-item" @onclick="async () => { await ExportDeviceSchedule(); CloseMenus(); }">📦 Device Schedule (CSV)</div>
+                <div class="lf-dropdown-item" @onclick="async () => { await ExportDeviceList(); CloseMenus(); }">📋 Device List (CSV)</div>
             </div>
         }
     </div>
@@ -4052,6 +4053,23 @@
             sb.AppendLine(string.Join(",", r.Qty.ToString(), Csv(r.Manufacturer), Csv(r.Model), Csv(r.Category)));
 
         await JS.InvokeVoidAsync("saveAsFile", "device-schedule.csv", sb.ToString());
+    }
+
+    // Export -> Device List: one line per device on the drawing, across ALL sheets, with
+    // nothing on it but manufacturer, model, the device's label and the tab it sits on.
+    // Deliberately not the Device Schedule: that groups identical devices into a quantity
+    // for ordering, which throws the labels away, and the labels are the point here —
+    // this is the list you check a rack or a room against. Rows come in tab order so the
+    // sheets stay in the order they're drawn in rather than alphabetically.
+    private async Task ExportDeviceList()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append((char)0xFEFF); // BOM so Excel opens the CSV with correct (UTF-8) encoding
+        sb.AppendLine("Manufacturer,Model,Label,Sheet");
+        foreach (var d in Schedules.DeviceList(allSheets: true))
+            sb.AppendLine(string.Join(",", Csv(d.Manufacturer), Csv(d.Model), Csv(d.Label), Csv(d.Sheet)));
+
+        await JS.InvokeVoidAsync("saveAsFile", "device-list.csv", sb.ToString());
     }
 
     private async Task ExportPdf()

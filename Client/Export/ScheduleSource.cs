@@ -26,7 +26,9 @@ public sealed record ScheduleSource(
                              string FromTag, string FromDevice, string FromPort,
                              string ToTag, string ToDevice, string ToPort, int PortIdx);
 
-    public record SchedDev(string Sheet, string Manufacturer, string Model, string Category);
+    // SheetIndex is the tab's position, which is how a device list is ordered: a sheet
+    // name sorts alphabetically, and nobody names tabs so they fall in walking order.
+    public record SchedDev(string Sheet, int SheetIndex, string Manufacturer, string Model, string Category, string Label);
 
     static string DeviceTitle(string mfr, string model) => $"{mfr} {model}".Trim();
 
@@ -127,6 +129,19 @@ public sealed record ScheduleSource(
             .ToList();
     }
 
+    // One row per device ON the drawing, label and all — an inventory list, where
+    // DeviceCounts is a BOM. Ordered by tab and then by label, which is the order the job
+    // is walked in; blank labels sort last within their sheet, since an unlabeled block is
+    // a loose end rather than a line item. Two devices CAN share a label (nothing enforces
+    // uniqueness), so manufacturer and model break the tie and the order stays stable.
+    public List<SchedDev> DeviceList(bool allSheets) => Devices(allSheets)
+        .OrderBy(d => d.SheetIndex)
+        .ThenBy(d => string.IsNullOrWhiteSpace(d.Label) ? 1 : 0)
+        .ThenBy(d => d.Label, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(d => d.Manufacturer, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(d => d.Model, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
     List<SchedDev> Devices(bool allSheets)
     {
         var rows = new List<SchedDev>();
@@ -137,17 +152,18 @@ public sealed record ScheduleSource(
             if (i == ActiveIndex)
             {
                 rows.AddRange(Diagram.Nodes.OfType<LineFlowNode>().Select(n =>
-                    new SchedDev(Sheets[i].Name, n.Device.Manufacturer, n.Device.Model, n.Device.Category)));
+                    new SchedDev(Sheets[i].Name, i, n.Device.Manufacturer, n.Device.Model, n.Device.Category, n.Label)));
             }
             else
             {
                 using var doc = JsonDocument.Parse(Sheets[i].Json ?? Sheet.EmptyJson);
                 foreach (var n in doc.RootElement.GetProperty("nodes").EnumerateArray())
                     rows.Add(new SchedDev(
-                        Sheets[i].Name,
+                        Sheets[i].Name, i,
                         n.TryGetProperty("manufacturer", out var mEl) ? mEl.GetString() ?? "" : "",
                         n.TryGetProperty("model", out var moEl) ? moEl.GetString() ?? "" : "",
-                        n.TryGetProperty("category", out var cEl) ? cEl.GetString() ?? "" : ""));
+                        n.TryGetProperty("category", out var cEl) ? cEl.GetString() ?? "" : "",
+                        n.TryGetProperty("label", out var lEl) ? lEl.GetString() ?? "" : ""));
             }
         }
         return rows;
