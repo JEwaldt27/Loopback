@@ -2669,5 +2669,22 @@
         "direction": "Universal"
       }
     ]
+  },
+  {
+    "manufacturer": "Crestron",
+    "model": "SFP-10G-SR",
+    "category": "Transceiver",
+    "ports": [
+      {
+        "name": "SFP+ Host",
+        "type": "Network",
+        "direction": "Universal"
+      },
+      {
+        "name": "LC Duplex",
+        "type": "Fiber",
+        "direction": "Universal"
+      }
+    ]
   }
 ]
