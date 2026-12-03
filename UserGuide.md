@@ -234,6 +234,7 @@ On busy diagrams, a line running all the way across the page can be hard to foll
 - **One connection:** right-click it → **🔗 Break Connection** (and **Rejoin Connection** to bring the line back). If the connection has no label yet, you'll be asked for a tag first.
 - **All at once:** **Tools → 🔗 Break All Connections** auto-labels everything first, then breaks it all. **Tools → 🔗 Rejoin All Connections** puts every line back.
 - **Moving the blocks:** they're ordinary diagram blocks — **drag one anywhere** and its stub line follows. New blocks appear just outside their port, stepping outward when several land on the same side of a device. Positions are saved with the diagram.
+- **Tidying them up:** after **Break All**, blocks from two devices facing each other often land on the same spot, because each one is placed relative to its own port with nothing watching the gap between them. **Tools → 🪄 Tidy Connection Tags** walks through them and gives each the nearest free space beside its port, lining them up in columns. Select some blocks first and it moves only those, leaving everything else where you put it — handy for fixing one crowded corner without disturbing a layout you've arranged by hand. It's a single undo either way.
 - **Getting back to the connection:** the long line is invisible while broken, so right-click a **label block or its stub** — that opens the connection's own menu (Rejoin, Edit Label, Cable Type…). Deleting a block also rejoins the connection.
 
 Breaking is purely visual — the connection still counts as one cable everywhere (Cable Schedule, legend, direction rules, color). The broken view is saved with your diagram and shows in PDF and DXF exports.
@@ -350,6 +351,24 @@ All text comes through in **Arial** rather than CAD's default stick font. (The d
 
 Useful for dropping the diagram into CAD workflows or as a starting point for formal drawings.
 
+### 🌐 HTML
+Writes `connections.html`: the whole document — **every sheet** — as a single self-contained web page. Everything is inside the one file, with nothing fetched from the internet, so you can email it to a client or carry it on a thumb drive and open it on site. Any browser will do; there's nothing to install and nothing to sign in to.
+
+It's not a flat picture — the page has its own toolbar:
+
+- **Sheet dropdown** — switch tabs, same as in the app
+- **Fit** — frame everything, for when you've zoomed off somewhere
+- **Only connected ports** — hide the spare ports and show just what's actually wired
+- **Cable labels** — turn the tags on the lines off when it gets busy
+- **Find device or cable** — type a tag and it highlights the match
+- **Legend swatches** — click a cable type to hide or show it, so you can look at just the fiber, or everything except power
+
+Scroll to zoom, drag to pan, and **click a device** to highlight its cables and pop up a panel listing every one of them: cable label, type, and which port on which device it runs to. Click the background to clear it.
+
+Cable colors match what's on your screen, because the export reads the diagram's own cable types.
+
+Think of it as the share-it-with-someone format: PDF for printing, DXF for CAD, HTML for anyone who just needs to look at it and poke around.
+
 ### 🧾 Cable Schedule (CSV)
 Generates a **cable schedule / pull sheet** — a spreadsheet listing every connection **across every sheet**, one per row, with these columns:
 
@@ -373,6 +392,16 @@ The other half of the paperwork: a **BOM-style device list** covering **every sh
 
 Rows are sorted by category, then manufacturer. Three of the same speaker on the canvas become one row with Qty 3. Downloads as `device-schedule.csv` — pair it with the cable schedule for quoting and ordering.
 
+### 📋 Device List (CSV)
+An **inventory list** rather than a BOM: one row for every device **on** the drawing, across every sheet.
+
+| Manufacturer | Model | Label | Sheet |
+|--------------|-------|-------|-------|
+
+This is the one you walk a rack or a room with. Where the Device Schedule collapses three identical speakers into a single Qty 3 row — and loses SPK-001, SPK-002, SPK-003 in the process — this keeps every device on its own line with its label, so you can tick them off against what's actually installed.
+
+Rows come in **tab order**, then by label within each sheet, so the list reads in the order you'd walk the job rather than alphabetically. Devices you haven't labelled yet sort to the end of their sheet. Downloads as `device-list.csv`.
+
 ### 📌 Putting a schedule on the drawing itself
 Each of the three spreadsheets can also be placed **on the sheet as a table**, so the drawing carries its own schedule instead of sending someone off to a separate file:
 
@@ -388,7 +417,7 @@ The table drops onto the canvas like a legend: drag it where you want it, and de
 
 It exports with the sheet: it's part of the **PDF** capture, and in the **DXF** it's redrawn as a real CAD table on its own **SCHEDULES** layer, so you can freeze or restyle it in CAD.
 
-> There's a third spreadsheet, `cable-count.csv`, but it lives with the tool that produces it: **Tools → 🧮 Cable Count** (see [Counting cables](#counting-cables-how-many-patch-cords)) — quantities per cable type rather than a row per cable.
+> There's a fourth spreadsheet, `cable-count.csv`, but it lives with the tool that produces it: **Tools → 🧮 Cable Count** (see [Counting cables](#counting-cables-how-many-patch-cords)) — quantities per cable type rather than a row per cable.
 
 ---
 
