@@ -3530,11 +3530,44 @@
         };
     }
 
+    // Blazor's OpenReadStream caps a file at 512 KB unless you name a size, and a drawing
+    // that outgrows the cap fails in the worst possible way: the IOException surfaces on a
+    // task nobody awaits, the canvas is never touched, and Open simply appears to do
+    // nothing. A real four-sheet set crossed 512 KB in normal use, so the ceiling has to
+    // sit far above anything a drawing will reach. The file is read into a string whatever
+    // this is, so it bounds the read rather than sizing a buffer.
+    private const long MaxOpenFileBytes = 64L * 1024 * 1024;
+
     private async Task OpenDiagram(InputFileChangeEventArgs e)
     {
-        using var stream = e.File.OpenReadStream();
-        using var reader = new System.IO.StreamReader(stream);
-        var json = await reader.ReadToEndAsync();
+        string json;
+        try
+        {
+            using var stream = e.File.OpenReadStream(MaxOpenFileBytes);
+            using var reader = new System.IO.StreamReader(stream);
+            json = await reader.ReadToEndAsync();
+        }
+        catch (Exception ex)
+        {
+            // Never fail silently here — that's the bug this guard exists for.
+            await JS.InvokeVoidAsync("alert",
+                $"Couldn't read \"{e.File.Name}\" — your current drawing is unchanged. ({ex.Message})");
+            return;
+        }
+
+        // Check it parses BEFORE handing it on: LoadDocumentJson tears the diagram down as
+        // it rebuilds, so a file that isn't JSON at all would otherwise leave a half-
+        // cleared canvas behind and no drawing to go back to.
+        try
+        {
+            using var probe = JsonDocument.Parse(json);
+        }
+        catch (JsonException ex)
+        {
+            await JS.InvokeVoidAsync("alert",
+                $"\"{e.File.Name}\" isn't a readable Loopback drawing — your current drawing is unchanged. ({ex.Message})");
+            return;
+        }
 
         // Opening replaces the whole document (all sheets), so cross-document undo would
         // be unsound — guard with a confirm instead when there are unsaved changes.
