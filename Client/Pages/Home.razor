@@ -5,6 +5,7 @@
 @inject NavigationManager Nav
 @using System.Text.Json
 @using Microsoft.JSInterop
+@using Client.Ai
 
 <div class="toolbar">
     <span class="app-title">Loopback</span>
@@ -87,6 +88,17 @@
             <div class="lf-dropdown-menu">
                 <a class="lf-dropdown-item lf-dropdown-link" href="https://github.com/JEwaldt27/Loopback/blob/master/UserGuide.md"
                    target="_blank" rel="noopener noreferrer" @onclick="CloseMenus">📖 User Guide</a>
+            </div>
+        }
+    </div>
+
+    <div class="lf-menu-root">
+        <button class="lf-menu-btn @(_openMenu == "ai" ? "lf-menu-btn-active" : "")" @onclick='() => ToggleMenu("ai")'>&#129302; AI</button>
+        @if (_openMenu == "ai")
+        {
+            <div class="lf-dropdown-menu">
+                <div class="lf-dropdown-item" @onclick="async () => { CloseMenus(); await OpenAiAsk(); }">&#128172; Ask about this drawing&#8230;</div>
+                <div class="lf-dropdown-item" @onclick="async () => { CloseMenus(); await OpenAiSettings(); }">&#128273; AI Settings&#8230;</div>
             </div>
         }
     </div>
@@ -855,6 +867,170 @@
         <button class="add-device-btn" @onclick="SubmitChangePassword" disabled="@_pwBusy">✔ Update Password</button>
     </div>
 }
+
+@* ---------------------------------------------------------------- AI settings *@
+@if (_aiSettingsOpen)
+{
+    <div class="lf-modal-overlay" @onclick="CloseAiSettings"></div>
+    <div class="lf-modal lf-modal-wide" @onclick:stopPropagation="true">
+        <div class="lf-modal-header">
+            <span>AI Settings</span>
+            <button class="lf-modal-close" @onclick="CloseAiSettings">&#10005;</button>
+        </div>
+        <div class="lf-ai-note">
+            A key is sent to the server once, encrypted there, and never comes back to this
+            browser &#8212; not even to this dialog. Every request to a provider is made by the
+            server on your behalf, so your key is never exposed to the page or saved in a drawing.
+            Keys are per account: yours are not visible to other users.
+        </div>
+        @foreach (var prov in AiProviders.All)
+        {
+            var st = _aiKeys.FirstOrDefault(k => k.Provider == prov);
+            <div class="lf-tb-section">@AiProviders.DisplayName(prov)</div>
+            <div class="lf-ai-status">
+                @if (st?.HasKey == true)
+                {
+                    <span class="lf-ai-ok">&#9679; Key saved</span>
+                    <span class="lf-tb-hint">
+                        ends &#8230;@st.Last4
+                        @if (st.UpdatedAt.HasValue)
+                        {
+                            @($" · updated {st.UpdatedAt.Value.ToLocalTime():d MMM yyyy}")
+                        }
+                    </span>
+                }
+                else
+                {
+                    <span class="lf-ai-off">&#9675; No key saved</span>
+                }
+            </div>
+            <input type="password" class="device-input" id="@($"ai-key-{prov}")" name="@($"ai-key-{prov}")"
+                   @bind="_aiKeyInput[prov]" autocomplete="off" spellcheck="false"
+                   placeholder="@(st?.HasKey == true ? "Paste a new key to replace the saved one" : "Paste API key")" />
+            <input class="device-input" id="@($"ai-model-{prov}")" name="@($"ai-model-{prov}")"
+                   @bind="_aiModelInput[prov]" autocomplete="off" spellcheck="false"
+                   placeholder="@($"Model (default {AiProviders.DefaultModel(prov)})")" />
+            <div class="lf-ai-row">
+                <button class="add-device-btn" disabled="@_aiBusy"
+                        @onclick="async () => await SaveAiKey(prov)">&#10004; Save</button>
+                @if (st?.HasKey == true)
+                {
+                    <button class="add-device-btn lf-ai-danger" disabled="@_aiBusy"
+                            @onclick="async () => await DeleteAiKey(prov)">&#128465; Remove key</button>
+                }
+            </div>
+        }
+        @if (!string.IsNullOrEmpty(_aiSettingsMsg))
+        {
+            <div class="lf-ai-msg">@_aiSettingsMsg</div>
+        }
+    </div>
+}
+
+@* ---------------------------------------------------------------- Ask AI *@
+@if (_aiAskOpen)
+{
+    <div class="lf-modal-overlay" @onclick="CloseAiAsk"></div>
+    <div class="lf-modal lf-modal-wide lf-ai-ask" @onclick:stopPropagation="true">
+        <div class="lf-modal-header">
+            <span>Ask about this drawing</span>
+            <button class="lf-modal-close" @onclick="CloseAiAsk">&#10005;</button>
+        </div>
+
+        @if (!AiHasAnyKey)
+        {
+            <div class="lf-ai-note">
+                No API key saved yet. Add one under <strong>AI &#8594; AI Settings</strong> for
+                OpenAI, Claude or Gemini, and it'll show up here.
+            </div>
+        }
+        else
+        {
+            <div class="lf-ai-row">
+                <span class="lf-tb-label">Use</span>
+                <select class="lf-sort-select" id="ai-provider" name="ai-provider" @bind="_aiProvider">
+                    @foreach (var k in _aiKeys.Where(k => k.HasKey))
+                    {
+                        <option value="@k.Provider">@AiProviders.DisplayName(k.Provider) &#8212; @k.Model</option>
+                    }
+                </select>
+            </div>
+
+            <textarea class="lf-ai-question" id="ai-question" name="ai-question" rows="3"
+                      @bind="_aiQuestion" @bind:event="oninput" spellcheck="true"
+                      placeholder="e.g. Fix any spelling mistakes in the device labels — or — what feeds AMP-1?"></textarea>
+
+            <div class="lf-ai-row">
+                <button class="add-device-btn" disabled="@(_aiBusy || string.IsNullOrWhiteSpace(_aiQuestion))"
+                        @onclick="AskAi">@(_aiBusy ? "Thinking…" : "➤ Ask")</button>
+                <span class="lf-tb-hint">
+                    @_aiSheetCount sheet@(_aiSheetCount == 1 ? "" : "s"), @_aiDeviceCount devices and
+                    @_aiCableCount cables are described to the model. Nothing is changed until you apply it.
+                </span>
+            </div>
+
+            @if (!string.IsNullOrEmpty(_aiError))
+            {
+                <div class="lf-users-error">@_aiError</div>
+            }
+
+            @if (!string.IsNullOrEmpty(_aiAnswer))
+            {
+                <div class="lf-tb-section">Answer</div>
+                <div class="lf-ai-answer">@_aiAnswer</div>
+                @if (!string.IsNullOrEmpty(_aiUsedModel))
+                {
+                    <div class="lf-tb-hint">via @_aiUsedModel</div>
+                }
+            }
+
+            @if (_aiEdits.Count > 0)
+            {
+                <div class="lf-tb-section">
+                    Proposed changes (@AiAcceptedCount of @_aiEdits.Count(r => r.Problem == null) ticked)
+                </div>
+                <div class="lf-ai-row">
+                    <button class="add-device-btn" @onclick="() => SetAllAiEdits(true)">Tick all safe</button>
+                    <button class="add-device-btn" @onclick="() => SetAllAiEdits(false)">Untick all</button>
+                </div>
+                <div class="lf-ai-edits">
+                    @foreach (var row in _aiEdits)
+                    {
+                        var r = row;
+                        <div class="lf-ai-edit @(r.Problem != null ? "lf-ai-edit-bad" : "")">
+                            <input type="checkbox" checked="@r.Accept" disabled="@(r.Problem != null)"
+                                   @onchange="ev => r.Accept = (bool)(ev.Value ?? false)" />
+                            <div class="lf-ai-edit-body">
+                                <div class="lf-ai-edit-main">
+                                    @if (AiEditOps.IsDestructive(r.Edit.Op))
+                                    {
+                                        <span class="lf-ai-warn" title="This removes something from the drawing">&#9888;</span>
+                                    }
+                                    @r.Summary
+                                </div>
+                                @if (!string.IsNullOrEmpty(r.Edit.Reason))
+                                {
+                                    <div class="lf-ai-edit-why">@r.Edit.Reason</div>
+                                }
+                                @if (r.Problem != null)
+                                {
+                                    <div class="lf-ai-edit-prob">Can't apply: @r.Problem</div>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+                <button class="add-device-btn" disabled="@(AiAcceptedCount == 0)" @onclick="ApplyAiEdits">
+                    &#10004; Apply @AiAcceptedCount change@(AiAcceptedCount == 1 ? "" : "s")
+                </button>
+                <div class="lf-tb-hint">
+                    Applied as one undo step per sheet touched &#8212; Ctrl+Z puts a sheet back.
+                </div>
+            }
+        }
+    </div>
+}
+
 
 @code {
     private BlazorDiagram _diagram = null!;
@@ -4198,4 +4374,558 @@
         var json = JsonSerializer.Serialize(BuildDocumentData());
         await JS.InvokeVoidAsync("saveAsFile", "connections.html", HtmlWriter.Build(json));
     }
+
+    // ======================================================================
+    // AI assistant (AI menu)
+    //
+    // The browser holds no API key. It posts the question plus a PROJECTION of the drawing
+    // (DiagramProjection — labels, ports, connections, annotations, no geometry) to
+    // /api/ai/ask, and the server attaches the user's stored key. What comes back is prose
+    // plus a list of proposed edits.
+    //
+    // Nothing touches the drawing until Apply, and every edit is checked first against the
+    // projection it came from: a handle that doesn't resolve, or a "from" that disagrees
+    // with what is actually there, is shown as refused rather than applied to the wrong
+    // thing. That check is the whole reason the model is asked to quote the current value.
+    //
+    // Applying groups accepted edits by sheet and visits each one, pushing a single undo
+    // snapshot per sheet, so a document-wide fix is one Ctrl+Z per sheet rather than one
+    // per edit. Targets are resolved to object references BEFORE anything is mutated —
+    // handles are positional, so deleting c3 would otherwise renumber every later cable
+    // mid-batch and the next delete would hit the wrong one.
+    // ======================================================================
+
+    private bool _aiSettingsOpen;
+    private bool _aiAskOpen;
+    private bool _aiBusy;
+
+    private List<AiKeyStatus> _aiKeys = new();
+
+    // Seeded with every provider up front, not filled in by LoadAiKeys. The settings dialog
+    // renders as soon as it opens, before the keys request comes back, and @bind against a
+    // missing dictionary entry throws during that first render.
+    private readonly Dictionary<string, string> _aiKeyInput =
+        AiProviders.All.ToDictionary(p => p, _ => "");
+    private readonly Dictionary<string, string> _aiModelInput =
+        AiProviders.All.ToDictionary(p => p, AiProviders.DefaultModel);
+    private string? _aiSettingsMsg;
+
+    private string _aiProvider = "";
+    private string _aiQuestion = "";
+    private string _aiAnswer = "";
+    private string _aiUsedModel = "";
+    private string? _aiError;
+    private List<AiEditRow> _aiEdits = new();
+    private int _aiSheetCount, _aiDeviceCount, _aiCableCount;
+
+    // The projection the answer on screen was produced from. Edits validate against this
+    // snapshot rather than the live canvas: the handles in an answer refer to the drawing as
+    // the model was shown it, so if the canvas moved on, the right outcome is a refusal.
+    private Projection? _aiProjection;
+
+    private sealed class AiEditRow
+    {
+        public AiEdit Edit { get; init; } = new();
+        public bool Accept { get; set; }
+        public string Summary { get; init; } = "";
+        /// <summary>Non-null means it cannot be applied; the row is shown disabled with this reason.</summary>
+        public string? Problem { get; init; }
+    }
+
+    private bool AiHasAnyKey => _aiKeys.Any(k => k.HasKey);
+    private int AiAcceptedCount => _aiEdits.Count(r => r.Accept && r.Problem == null);
+
+    private void CloseAiSettings() { _aiSettingsOpen = false; _aiSettingsMsg = null; }
+    private void CloseAiAsk() => _aiAskOpen = false;
+
+    private void SetAllAiEdits(bool on)
+    {
+        foreach (var r in _aiEdits) if (r.Problem == null) r.Accept = on;
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    private async Task OpenAiSettings()
+    {
+        _aiSettingsMsg = null;
+        _aiSettingsOpen = true;
+        await LoadAiKeys();
+    }
+
+    private async Task LoadAiKeys()
+    {
+        try
+        {
+            _aiKeys = await Http.GetFromJsonAsync<List<AiKeyStatus>>("api/ai/keys") ?? new();
+        }
+        catch (Exception ex)
+        {
+            _aiKeys = new();
+            _aiSettingsMsg = $"Couldn't load your saved keys: {ex.Message}";
+        }
+
+        foreach (var p in AiProviders.All)
+        {
+            // The key box always starts empty — there is nothing to prefill it with, by
+            // design. The model box shows what is in force so editing it is possible.
+            _aiKeyInput[p] = "";
+            _aiModelInput[p] = _aiKeys.FirstOrDefault(k => k.Provider == p)?.Model
+                               ?? AiProviders.DefaultModel(p);
+        }
+
+        if (!_aiKeys.Any(k => k.HasKey && k.Provider == _aiProvider))
+            _aiProvider = _aiKeys.FirstOrDefault(k => k.HasKey)?.Provider ?? "";
+    }
+
+    private async Task SaveAiKey(string provider)
+    {
+        _aiBusy = true;
+        _aiSettingsMsg = null;
+        try
+        {
+            var req = new AiKeyRequest
+            {
+                Provider = provider,
+                ApiKey = _aiKeyInput.GetValueOrDefault(provider, ""),
+                Model = _aiModelInput.GetValueOrDefault(provider, ""),
+            };
+            var res = await Http.PutAsJsonAsync("api/ai/keys", req);
+            if (res.IsSuccessStatusCode)
+            {
+                _aiKeys = await res.Content.ReadFromJsonAsync<List<AiKeyStatus>>() ?? _aiKeys;
+                _aiKeyInput[provider] = "";
+                _aiSettingsMsg = $"{AiProviders.DisplayName(provider)} saved.";
+                if (string.IsNullOrEmpty(_aiProvider)) _aiProvider = provider;
+            }
+            else
+            {
+                _aiSettingsMsg = await ReadAiErrorAsync(res);
+            }
+        }
+        catch (Exception ex) { _aiSettingsMsg = $"Couldn't save: {ex.Message}"; }
+        finally { _aiBusy = false; }
+    }
+
+    private async Task DeleteAiKey(string provider)
+    {
+        if (!await JS.InvokeAsync<bool>("confirm",
+                $"Remove your saved {AiProviders.DisplayName(provider)} key? You'll need to paste it again to use it."))
+            return;
+
+        _aiBusy = true;
+        _aiSettingsMsg = null;
+        try
+        {
+            var res = await Http.DeleteAsync($"api/ai/keys/{provider}");
+            if (res.IsSuccessStatusCode)
+            {
+                _aiKeys = await res.Content.ReadFromJsonAsync<List<AiKeyStatus>>() ?? _aiKeys;
+                _aiSettingsMsg = $"{AiProviders.DisplayName(provider)} key removed.";
+                if (_aiProvider == provider)
+                    _aiProvider = _aiKeys.FirstOrDefault(k => k.HasKey)?.Provider ?? "";
+            }
+            else { _aiSettingsMsg = await ReadAiErrorAsync(res); }
+        }
+        catch (Exception ex) { _aiSettingsMsg = $"Couldn't remove: {ex.Message}"; }
+        finally { _aiBusy = false; }
+    }
+
+    private static async Task<string> ReadAiErrorAsync(HttpResponseMessage res)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            if (doc.RootElement.TryGetProperty("error", out var e) && e.GetString() is { } msg)
+                return msg;
+        }
+        catch { /* not a JSON error body */ }
+        return $"The server returned {(int)res.StatusCode}.";
+    }
+
+    // ---------------------------------------------------------------- asking
+
+    private async Task OpenAiAsk()
+    {
+        _aiAskOpen = true;
+        _aiError = null;
+        // Always re-read rather than trusting a cached list: _aiKeys holds one entry per
+        // provider whether or not a key is saved, so "is it empty" never becomes true again
+        // after the first load, and a key added in another tab would never show up here.
+        await LoadAiKeys();
+        RefreshAiCounts();
+    }
+
+    private void RefreshAiCounts()
+    {
+        var p = DiagramProjection.Build(_diagram, _sheets, _activeSheetIndex, _cableTypes);
+        _aiSheetCount = _sheets.Count;
+        _aiDeviceCount = p.Values.Keys.Count(k => k.Contains(".n") && !k.Contains('#'));
+        _aiCableCount = p.Values.Keys.Count(k => k.Contains(".c") && !k.Contains('#'));
+    }
+
+    private async Task AskAi()
+    {
+        if (string.IsNullOrWhiteSpace(_aiQuestion) || string.IsNullOrEmpty(_aiProvider)) return;
+
+        _aiBusy = true;
+        _aiError = null;
+        _aiAnswer = "";
+        _aiUsedModel = "";
+        _aiEdits = new();
+
+        try
+        {
+            // Built fresh at ask time and kept, so the answer is validated against exactly
+            // what the model was shown rather than whatever the canvas looks like later.
+            _aiProjection = DiagramProjection.Build(_diagram, _sheets, _activeSheetIndex, _cableTypes);
+
+            var req = new AiAskRequest
+            {
+                Provider = _aiProvider,
+                Question = _aiQuestion.Trim(),
+                Projection = _aiProjection.Text,
+                ActiveSheet = _sheets[_activeSheetIndex].Name,
+            };
+
+            var res = await Http.PostAsJsonAsync("api/ai/ask", req);
+            var body = await res.Content.ReadFromJsonAsync<AiAskResponse>();
+
+            if (body == null) { _aiError = "The server sent back nothing readable."; return; }
+            if (!string.IsNullOrEmpty(body.Error)) { _aiError = body.Error; return; }
+
+            _aiAnswer = body.Answer;
+            _aiUsedModel = body.Model;
+            _aiEdits = body.Edits.Select(ValidateAiEdit).ToList();
+
+            // Safe edits start ticked so the common case is read-and-apply; anything
+            // destructive starts unticked and has to be chosen deliberately.
+            foreach (var r in _aiEdits)
+                r.Accept = r.Problem == null && !AiEditOps.IsDestructive(r.Edit.Op);
+        }
+        catch (Exception ex) { _aiError = $"Couldn't reach the server: {ex.Message}"; }
+        finally { _aiBusy = false; }
+    }
+
+    // ---------------------------------------------------------------- validation
+
+    /// <summary>
+    /// Turns one proposed edit into a review row: a sentence the user can judge, plus a
+    /// reason it can't be applied when that's the case. Everything is checked against the
+    /// projection snapshot, never against the model's word for it.
+    /// </summary>
+    private AiEditRow ValidateAiEdit(AiEdit e)
+    {
+        var vals = _aiProjection?.Values ?? new Dictionary<string, string>();
+        var to = e.To ?? "";
+
+        if (!DiagramProjection.TryIndex(e.Sheet, 's', out var s) || s < 0 || s >= _sheets.Count)
+            return new AiEditRow { Edit = e, Summary = $"{e.Op} on sheet \"{e.Sheet}\"",
+                                   Problem = "That sheet doesn't exist." };
+
+        var sheet = _sheets[s].Name;
+        DiagramProjection.TryIndex(e.Node, 'n', out var ni);
+        DiagramProjection.TryIndex(e.Cable, 'c', out var ci);
+        DiagramProjection.TryIndex(e.Text, 't', out var ti);
+        DiagramProjection.TryIndex(e.ToNode, 'n', out var tni);
+        var pi = e.Port ?? -1;
+
+        // Looks the value up and confirms the model quoted it correctly. A missing key is
+        // the natural outcome of a bad index too, so this covers invented handles.
+        (string Current, string? Problem) Check(string key)
+        {
+            if (!vals.TryGetValue(key, out var cur))
+                return ("", "That item isn't in the drawing.");
+            if (e.From != null && !string.Equals(e.From, cur, StringComparison.Ordinal))
+                return (cur, $"Expected \u201c{e.From}\u201d there, but it currently reads \u201c{cur}\u201d.");
+            return (cur, null);
+        }
+
+        AiEditRow Row(string summary, string? problem) =>
+            new() { Edit = e, Summary = summary, Problem = problem };
+
+        string Q(string v) => v.Length == 0 ? "(blank)" : $"\u201c{v}\u201d";
+
+        switch (e.Op)
+        {
+            case AiEditOps.SetSheetName:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeySheet(s));
+                if (prob == null && to.Trim().Length == 0) prob = "The new name is blank.";
+                return Row($"Rename sheet {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.SetDeviceLabel:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyDeviceLabel(s, ni));
+                return Row($"{sheet}: device label {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.SetDeviceCategory:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyDeviceCategory(s, ni));
+                var label = vals.GetValueOrDefault(DiagramProjection.KeyDeviceLabel(s, ni), "");
+                return Row($"{sheet}: {Q(label)} category {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.SetPortName:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyPortName(s, ni, pi));
+                var label = vals.GetValueOrDefault(DiagramProjection.KeyDeviceLabel(s, ni), "");
+                return Row($"{sheet}: {Q(label)} port {pi} name {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.SetPortType:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyPortType(s, ni, pi));
+                var label = vals.GetValueOrDefault(DiagramProjection.KeyDeviceLabel(s, ni), "");
+                return Row($"{sheet}: {Q(label)} port {pi} signal type {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.SetCableLabel:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyCableLabel(s, ci));
+                return Row($"{sheet}: cable label {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.SetCableType:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyCableType(s, ci));
+                // An unknown cable type would colour the link as untyped and break the
+                // legend, so it is refused rather than silently creating a dangling name.
+                if (prob == null && to.Length > 0 &&
+                    !_cableTypes.Any(c => string.Equals(c.Name, to, StringComparison.Ordinal)))
+                    prob = $"There's no cable type called \u201c{to}\u201d in this document.";
+                var label = vals.GetValueOrDefault(DiagramProjection.KeyCableLabel(s, ci), "");
+                return Row($"{sheet}: cable {Q(label)} type {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.SetText:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyText(s, ti));
+                return Row($"{sheet}: text {Q(cur)} to {Q(to)}", prob);
+            }
+
+            case AiEditOps.DeleteCable:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyCableLabel(s, ci));
+                return Row($"{sheet}: DELETE cable {Q(cur)}", prob);
+            }
+
+            case AiEditOps.DeleteDevice:
+            {
+                var (cur, prob) = Check(DiagramProjection.KeyDeviceLabel(s, ni));
+                return Row($"{sheet}: DELETE device {Q(cur)} and every cable on it", prob);
+            }
+
+            case AiEditOps.AddCable:
+            {
+                // No "from" to check here, so both ends are confirmed to exist instead.
+                var from = vals.GetValueOrDefault(DiagramProjection.KeyDeviceLabel(s, ni), "");
+                var dest = vals.GetValueOrDefault(DiagramProjection.KeyDeviceLabel(s, tni), "");
+                var fromPort = vals.GetValueOrDefault(DiagramProjection.KeyPortName(s, ni, pi), "");
+                var toPort = vals.GetValueOrDefault(DiagramProjection.KeyPortName(s, tni, e.ToPort ?? -1), "");
+
+                string? prob = null;
+                if (!vals.ContainsKey(DiagramProjection.KeyPortName(s, ni, pi)))
+                    prob = "The source device or port isn't in the drawing.";
+                else if (!vals.ContainsKey(DiagramProjection.KeyPortName(s, tni, e.ToPort ?? -1)))
+                    prob = "The destination device or port isn't in the drawing.";
+                else if (ni == tni)
+                    prob = "That would connect a device to itself.";
+                else if (!string.IsNullOrEmpty(e.CableType) &&
+                         !_cableTypes.Any(c => string.Equals(c.Name, e.CableType, StringComparison.Ordinal)))
+                    prob = $"There's no cable type called \u201c{e.CableType}\u201d in this document.";
+
+                var typePart = string.IsNullOrEmpty(e.CableType) ? "" : $" as {e.CableType}";
+                return Row($"{sheet}: ADD cable {Q(to)} from {Q(from)} {fromPort} to {Q(dest)} {toPort}{typePart}", prob);
+            }
+
+            default:
+                return Row($"{e.Op}", "Loopback doesn't know that operation.");
+        }
+    }
+
+    // ---------------------------------------------------------------- applying
+
+    /// <summary>A proposed edit with its targets already bound to live objects.</summary>
+    private sealed record AiResolved(
+        AiEdit Edit, LineFlowNode? Node, ElbowLinkModel? Link, TextNode? Text, LineFlowNode? ToNode);
+
+    private async Task ApplyAiEdits()
+    {
+        var accepted = _aiEdits.Where(r => r.Accept && r.Problem == null).Select(r => r.Edit).ToList();
+        if (accepted.Count == 0) return;
+
+        // Sheet renames need no canvas at all — they live on the Sheet record.
+        var renames = accepted.Where(e => e.Op == AiEditOps.SetSheetName).ToList();
+        var canvas = accepted.Where(e => e.Op != AiEditOps.SetSheetName).ToList();
+
+        var bySheet = new SortedDictionary<int, List<AiEdit>>();
+        foreach (var e in canvas)
+        {
+            if (!DiagramProjection.TryIndex(e.Sheet, 's', out var si) || si < 0 || si >= _sheets.Count) continue;
+            if (!bySheet.TryGetValue(si, out var list)) bySheet[si] = list = new List<AiEdit>();
+            list.Add(e);
+        }
+
+        int applied = 0, failed = 0;
+        var startedOn = _activeSheetIndex;
+
+        foreach (var (si, list) in bySheet)
+        {
+            if (si != _activeSheetIndex) { ParkActiveSheet(); ActivateSheet(si); }
+
+            // One snapshot per sheet, taken before any of its edits land.
+            PushUndoSnapshot();
+
+            // Bind every target first: handles are positional, so a delete partway through
+            // would renumber the rest and the next edit would hit the wrong object.
+            foreach (var r in ResolveAiEdits(list))
+                if (ApplyOneAiEdit(r)) applied++; else failed++;
+        }
+
+        if (_activeSheetIndex != startedOn) { ParkActiveSheet(); ActivateSheet(startedOn); }
+
+        foreach (var e in renames)
+        {
+            if (!DiagramProjection.TryIndex(e.Sheet, 's', out var si) || si < 0 || si >= _sheets.Count) { failed++; continue; }
+            var name = (e.To ?? "").Trim();
+            if (name.Length == 0) { failed++; continue; }
+            _sheets[si].Name = name;
+            applied++;
+        }
+
+        if (applied > 0)
+        {
+            MarkDirty();
+            RefreshAllLinkColors();
+            RefreshSchedules();
+        }
+
+        // Re-validate what's left against the drawing as it now stands, so a second Apply
+        // can't replay an edit whose target has just moved or gone.
+        _aiProjection = DiagramProjection.Build(_diagram, _sheets, _activeSheetIndex, _cableTypes);
+        _aiEdits = _aiEdits.Where(r => !(r.Accept && r.Problem == null))
+                           .Select(r => ValidateAiEdit(r.Edit)).ToList();
+        RefreshAiCounts();
+
+        var msg = failed == 0
+            ? $"Applied {applied} change{(applied == 1 ? "" : "s")}."
+            : $"Applied {applied}, couldn't apply {failed}.";
+        await JS.InvokeVoidAsync("alert", msg);
+    }
+
+    private List<AiResolved> ResolveAiEdits(List<AiEdit> edits)
+    {
+        var nodes = _diagram.Nodes.OfType<LineFlowNode>().ToList();
+        var links = _diagram.Links.Where(DiagramProjection.IsSerializedLink).ToList();
+        var texts = _diagram.Nodes.OfType<TextNode>().ToList();
+
+        T? At<T>(List<T> list, int i) where T : class => i >= 0 && i < list.Count ? list[i] : null;
+
+        var res = new List<AiResolved>();
+        foreach (var e in edits)
+        {
+            DiagramProjection.TryIndex(e.Node, 'n', out var ni);
+            DiagramProjection.TryIndex(e.Cable, 'c', out var ci);
+            DiagramProjection.TryIndex(e.Text, 't', out var ti);
+            DiagramProjection.TryIndex(e.ToNode, 'n', out var tni);
+
+            res.Add(new AiResolved(e,
+                At(nodes, ni),
+                At(links, ci) as ElbowLinkModel,
+                At(texts, ti),
+                At(nodes, tni)));
+        }
+        return res;
+    }
+
+    /// <summary>Applies one bound edit to the live canvas. False means it was skipped.</summary>
+    private bool ApplyOneAiEdit(AiResolved r)
+    {
+        var e = r.Edit;
+        var to = e.To ?? "";
+        var pi = e.Port ?? -1;
+
+        switch (e.Op)
+        {
+            case AiEditOps.SetDeviceLabel:
+                if (r.Node == null) return false;
+                r.Node.Label = to;
+                r.Node.Refresh();
+                return true;
+
+            case AiEditOps.SetDeviceCategory:
+                if (r.Node == null) return false;
+                r.Node.Device.Category = to;
+                r.Node.Refresh();
+                return true;
+
+            case AiEditOps.SetPortName:
+                if (r.Node == null || pi < 0 || pi >= r.Node.Device.Ports.Count) return false;
+                r.Node.Device.Ports[pi].Name = to;
+                r.Node.Refresh();
+                return true;
+
+            case AiEditOps.SetPortType:
+                if (r.Node == null || pi < 0 || pi >= r.Node.Device.Ports.Count) return false;
+                r.Node.Device.Ports[pi].Type = to;
+                r.Node.Refresh();
+                // Port type drives the fallback line colour for untyped cables.
+                RefreshAllLinkColors();
+                return true;
+
+            case AiEditOps.SetCableLabel:
+                if (r.Link == null) return false;
+                // Via the shared helper so the label node and any break tags come along.
+                if (to.Length == 0) RemoveLabelNode(r.Link);
+                else ApplyLabelToLink(r.Link, to);
+                return true;
+
+            case AiEditOps.SetCableType:
+                if (r.Link == null) return false;
+                r.Link.CableTypeName = to.Length == 0 ? null : to;
+                ApplyCableColor(r.Link);
+                r.Link.Refresh();
+                return true;
+
+            case AiEditOps.SetText:
+                if (r.Text == null) return false;
+                r.Text.Text = to;
+                r.Text.Refresh();
+                return true;
+
+            case AiEditOps.DeleteCable:
+                if (r.Link == null) return false;
+                // The Links.Removed handlers take the label node and break visuals with it.
+                _diagram.Links.Remove(r.Link);
+                return true;
+
+            case AiEditOps.DeleteDevice:
+                if (r.Node == null) return false;
+                _diagram.Nodes.Remove(r.Node);
+                return true;
+
+            case AiEditOps.AddCable:
+            {
+                if (r.Node == null || r.ToNode == null) return false;
+                var tp = e.ToPort ?? -1;
+                if (pi < 0 || pi >= r.Node.Ports.Count) return false;
+                if (tp < 0 || tp >= r.ToNode.Ports.Count) return false;
+
+                var link = new ElbowLinkModel(
+                    (PortModel)r.Node.Ports[pi], (PortModel)r.ToNode.Ports[tp]);
+                // Set before Add, so the link is coloured from its cable type on setup —
+                // the same order LoadDiagramJson uses.
+                if (!string.IsNullOrEmpty(e.CableType)) link.CableTypeName = e.CableType;
+                _diagram.Links.Add(link);
+                if (to.Length > 0) ApplyLabelToLink(link, to);
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
 }

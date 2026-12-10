@@ -22,6 +22,12 @@
     and the server recreates them on demand (first-run admin setup, first logo upload,
     first feature request).
 
+    ai-keys.json holds each user's AI provider API keys, encrypted; dpkeys/ holds the Data
+    Protection key ring that decrypts them. Both are server-owned for the same reason as
+    users.json, and the pair must stay together: shipping either one would be worse than
+    shipping neither, since the ring without the data is useless and the data without the
+    ring is unreadable.
+
     devices.json is in that list too — the device library is edited in the app, so the
     server's copy is the real one. What ships instead is devices.seed.json (tracked), which
     DevicesController copies to devices.json only when no library exists yet. So a fresh
@@ -31,11 +37,15 @@
   -->
   <ItemGroup>
     <Content Remove="users.json" />
+    <Content Remove="ai-keys.json" />
+    <Content Remove="dpkeys\**" />
     <Content Remove="feature-requests.json" />
     <Content Remove="logo.txt" />
     <Content Remove="logo-stamp.txt" />
     <Content Remove="devices.json" />
     <None Remove="users.json" />
+    <None Remove="ai-keys.json" />
+    <None Remove="dpkeys\**" />
     <None Remove="feature-requests.json" />
     <None Remove="logo.txt" />
     <None Remove="logo-stamp.txt" />

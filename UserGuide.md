@@ -21,10 +21,11 @@ This guide covers everything you need as a user. (If you're looking for install/
 11. [Saving and Opening Diagrams](#11-saving-and-opening-diagrams)
 12. [Title Block](#12-title-block)
 13. [Exporting](#13-exporting)
-14. [Feature Requests](#14-feature-requests)
-15. [Managing Users (Admins)](#15-managing-users-admins)
-16. [The Desktop App](#16-the-desktop-app)
-17. [Tips & Troubleshooting](#17-tips--troubleshooting)
+14. [AI Assistant](#14-ai-assistant)
+15. [Feature Requests](#15-feature-requests)
+16. [Managing Users (Admins)](#16-managing-users-admins)
+17. [The Desktop App](#17-the-desktop-app)
+18. [Tips & Troubleshooting](#18-tips--troubleshooting)
 
 ---
 
@@ -49,9 +50,9 @@ Click **🔑 Change Password** (your current password is filled in for you), ent
 Admins aren't exempt — an admin still on the placeholder is held at the same screen. If an admin resets your password back to the placeholder, you'll be prompted again next time you open the app.
 
 ### Changing your password
-Any signed-in user can change their own password: click the **👤 account button → 🔑 Change Password**, enter your current password and the new one (at least 8 characters) twice, and click **Update Password**. If you've forgotten your password entirely, an administrator can reset it for you (see [Managing Users](#15-managing-users-admins)).
+Any signed-in user can change their own password: click the **👤 account button → 🔑 Change Password**, enter your current password and the new one (at least 8 characters) twice, and click **Update Password**. If you've forgotten your password entirely, an administrator can reset it for you (see [Managing Users](#16-managing-users-admins)).
 
-> **Don't have an account?** Accounts are created by an administrator — there is no self-signup. Ask your admin to add you (see [Managing Users](#15-managing-users-admins)).
+> **Don't have an account?** Accounts are created by an administrator — there is no self-signup. Ask your admin to add you (see [Managing Users](#16-managing-users-admins)).
 
 ---
 
@@ -88,7 +89,7 @@ Two ways — both give the same result:
 1. **Drag and drop** — drag a device card from the panel onto the canvas.
 2. **Click-to-place** — click a device card once (it highlights coral to show it's armed), then click anywhere on the canvas to place it there. Click the highlighted card again to cancel without placing.
 
-> If you're using the **desktop app**, use click-to-place — drag-and-drop doesn't work there due to a Windows platform bug (see [The Desktop App](#16-the-desktop-app)).
+> If you're using the **desktop app**, use click-to-place — drag-and-drop doesn't work there due to a Windows platform bug (see [The Desktop App](#17-the-desktop-app)).
 
 A placed device appears as a node with its **input ports on the left edge** and its **output/universal ports on the right edge**, each with a black port dot. (Connection color now comes from the cable type you assign — see Cable types below.)
 
@@ -421,7 +422,73 @@ It exports with the sheet: it's part of the **PDF** capture, and in the **DXF** 
 
 ---
 
-## 14. Feature Requests
+## 14. AI Assistant
+
+The **🤖 AI** button in the toolbar lets you ask questions about the drawing you have open, and have it propose changes — fixing spelling in device tags, tidying cable labels, that sort of thing.
+
+You bring your own API key. Loopback supports **OpenAI (ChatGPT)**, **Claude (Anthropic)** and **Google Gemini**; pick whichever you already pay for.
+
+### Setting up a key
+
+**AI → 🔑 AI Settings…** lists all three providers. Paste a key into the one you want, optionally change the model, and press **Save**.
+
+A few things worth knowing:
+
+- **Your key never comes back to the browser** — not even to that dialog. It's sent to the server once, encrypted there, and from then on every request to the provider is made by the server on your behalf. The dialog only ever shows you the **last four characters** so you can tell which key is saved.
+- **Keys are per account.** Yours aren't visible to anyone else signed in, and they're deleted along with your account.
+- **Your key is never saved into a `.lf` file**, so sharing a drawing never shares a key.
+- The **model** box defaults to a current model for each provider. Change it if you want a cheaper or newer one — it's just passed straight through, so whatever that provider accepts will work.
+- **Remove key** deletes it from the server. You'll need to paste it again to use that provider.
+
+> Loopback never pays for anything — calls are billed to your own account with that provider, at their rates.
+
+### Asking a question
+
+**AI → 💬 Ask about this drawing…** opens the question box. Pick a provider (only ones with a saved key appear), type your question, and press **➤ Ask**.
+
+It can see **every sheet**, not just the one you're on, so "which sheets have a device with no connections?" is fair game. The hint under the Ask button tells you exactly how much it's being shown — something like *"2 sheets, 79 devices and 155 cables are described to the model."*
+
+What gets sent is a **condensed description** of the drawing — device tags, models, ports, what's connected to what, your text annotations and cable types — not the `.lf` file itself. Positions, colours, bend points and title-block contents stay on your machine.
+
+Good questions to ask:
+
+- *"Are there any spelling mistakes in the device labels?"*
+- *"What feeds AMP-1?"*
+- *"Which devices have no connections at all?"*
+- *"Are any cable labels used twice on the same sheet?"*
+- *"Fix the capitalisation on the categories so they're consistent."*
+
+### Reviewing changes
+
+If your question asks for something to be changed, you get a **Proposed changes** list underneath the answer — one row per change, each with a tick box and a one-line reason.
+
+**Nothing happens to your drawing until you press Apply.** Read the list first; it's written in plain terms, naming devices and cables by their labels:
+
+> `REC Room 232: device label "PDU-2" to "PDU-2X"`
+
+Three things to look for:
+
+- **Ticked rows** are ready to go. Ordinary changes start ticked.
+- **Rows with a ⚠ start unticked.** These delete something — a cable or a device. You have to tick them deliberately.
+- **Greyed-out rows can't be applied**, and say why. The commonest reason is that the model misremembered what's there: *"Expected "WRONG-LABEL" there, but it currently reads "DIR-1"."* Loopback checks every change against the drawing before offering it to you, so a change aimed at the wrong thing is caught rather than applied. These rows are left on screen on purpose — knowing the model proposed something that doesn't match is useful.
+
+**Tick all safe** and **Untick all** are there for long lists. Then press **✔ Apply** — the button tells you how many will land.
+
+### Undoing
+
+Changes are applied as **one undo step per sheet touched**. So if a spelling fix changed things on two sheets, that's one Ctrl+Z on each sheet to put it back — not one per label.
+
+If a change spanned sheets, Loopback switches to each one to apply it and then returns you to the sheet you started on.
+
+### Limits
+
+- It can change **labels, categories, port names and types, cable labels and types, text annotations and sheet names**, and it can **add or delete** cables and devices. It cannot move anything, recolour anything, or edit the title block.
+- It only sees what's in the drawing. It doesn't know your device library, your project documents, or anything you haven't put on the page.
+- Like any AI, it can be confidently wrong. The review list exists so you catch that before it touches your work — read it, don't just press Apply.
+
+---
+
+## 15. Feature Requests
 
 Click **💡 Feature Requests** in the toolbar to suggest an improvement or see what's already been asked for. Everyone shares one list.
 
@@ -443,7 +510,7 @@ Each request shows a status:
 
 ---
 
-## 15. Managing Users (Admins)
+## 16. Managing Users (Admins)
 
 Only accounts with the **Admin** role see this. Open the **👤 account menu → 👥 Manage Users**.
 
@@ -457,7 +524,7 @@ Only accounts with the **Admin** role see this. Open the **👤 account menu →
 
 ---
 
-## 16. The Desktop App
+## 17. The Desktop App
 
 Loopback also ships as a native **Windows desktop app** — the same interface in its own window, no browser needed.
 
@@ -480,7 +547,7 @@ Dragging devices from the panel onto the canvas **does not work in the desktop a
 
 ---
 
-## 17. Tips & Troubleshooting
+## 18. Tips & Troubleshooting
 
 **"I just see a login page / 'Create admin account' screen"**
 That's normal — the whole app is gated behind login. If you see the admin-creation screen, the server is brand new and no accounts exist yet.

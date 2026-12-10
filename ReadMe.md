@@ -32,6 +32,9 @@ LineFlowAppHosted/
 │   │   ├── Connections.cs          ← ElbowLinkModel, ElbowRouter, label + break-tag nodes
 │   │   ├── Annotations.cs          ← Box/Line/Text, Legend, Schedule nodes
 │   │   └── Document.cs             ← CableType, TitleBlockInfo, Sheet
+│   ├── Ai/                         ← AI assistant, browser side (shared with Server via ProjectReference)
+│   │   ├── AiContracts.cs          ← Wire shapes: key status, ask request/response, AiEdit + the op list
+│   │   └── DiagramProjection.cs    ← The drawing condensed for a prompt, plus the values edits validate against
 │   ├── Export/                     ← Pure output generation, unit-testable without a browser
 │   │   ├── DxfWriter.cs            ← DXF R12 generation over a finished diagram
 │   │   ├── HtmlWriter.cs           ← Self-contained pan/zoom HTML diagram, built from the .lf JSON
@@ -42,6 +45,7 @@ LineFlowAppHosted/
 │   └── Program.cs                  ← Service registration
 └── Server/                         ← ASP.NET Core host
     ├── Controllers/
+    │   ├── AiController.cs         ← GET/PUT/DELETE /api/ai/keys, POST /api/ai/ask — the only holder of a decrypted key
     │   ├── DevicesController.cs    ← GET/POST /api/devices
     │   ├── AuthController.cs       ← GET /api/auth/status, POST setup/login/logout/change-password
     │   ├── UsersController.cs      ← Admin-only CRUD for accounts, GET/POST/DELETE /api/users
@@ -52,12 +56,16 @@ LineFlowAppHosted/
     │   └── FeatureRequest.cs        ← Id, Title, Description, Status, submitter + timestamps
     ├── Services/
     │   ├── UserStore.cs             ← JSON-file-backed user store (Server/users.json)
+    │   ├── AiKeyStore.cs            ← Per-user provider API keys, Data-Protection encrypted (Server/ai-keys.json)
+    │   ├── AiClient.cs              ← OpenAI / Anthropic / Gemini over HttpClient; one request shape, one parser
     │   └── FeatureRequestStore.cs   ← Same pattern for Server/feature-requests.json
     ├── LoginPage.cs                 ← Self-contained inline HTML for the /login screen
     ├── devices.seed.json           ← Stock device library shipped with the build (tracked)
     ├── devices.json                ← Live device library, seeded from the above on first run (gitignored)
     ├── users.json                  ← User accounts + password hashes (auto-created, gitignored)
     ├── feature-requests.json       ← Submitted feature requests (auto-created, gitignored)
+    ├── ai-keys.json                ← Per-user AI provider keys, encrypted (auto-created, gitignored)
+    ├── dpkeys/                     ← Data Protection key ring that decrypts the above (gitignored)
     ├── logo.txt / logo-stamp.txt   ← Title-block logo + stamp as data URIs (auto-created, gitignored)
     └── Program.cs                  ← Server setup, cookie auth, auth gate middleware, serves Blazor WASM
 Desktop/                             ← .NET MAUI Windows desktop shell (see Desktop Wrapper below)
@@ -213,6 +221,22 @@ The whole app sits behind a login gate — added so it can be safely exposed to 
 | `/api/featurerequests` | GET/POST | signed-in | List / submit feature requests |
 | `/api/featurerequests/{id}` | PUT | signed-in | Edit the text; changing the **status** is Admin-only (403 otherwise) |
 | `/api/featurerequests/{id}` | DELETE | Admin | Remove a request |
+
+### AI Assistant
+
+**Toolbar → 🤖 AI**, with two entries: *Ask about this drawing* and *AI Settings*. Three providers are supported — OpenAI, Anthropic (Claude) and Google Gemini — and each user brings their own API key.
+
+**Keys never reach the browser.** `AiKeyStore` holds them per user in `Server/ai-keys.json`, encrypted with ASP.NET Core **Data Protection**; the key ring is pinned to `<content root>/dpkeys` with an explicit `SetApplicationName`, rather than the default `~/.aspnet/DataProtection-Keys`, so it isn't tied to the account the service happens to run as and moves with the data it protects. Both are gitignored and both are `<Content Remove>`d from publish — shipping either would be bad, and shipping both would put working API keys in a build artifact. `GET /api/ai/keys` returns `{provider, hasKey, last4, model}` and nothing else; the browser never receives key material, not even the key it has just saved. Deleting an account deletes its keys with it, so a later user of the same name can't inherit someone else's billable key.
+
+Be honest about what that encryption buys: it protects a *copy* of `ai-keys.json` that leaves the machine — a backup, a stray `scp`, a snapshot — and keeps plaintext keys out of a file an admin may well open. It does **not** defend against someone who already has the server, because the server must be able to decrypt a key to spend it. Losing `dpkeys` degrades to "no keys saved" rather than a server that 500s: `AiKeyStore` catches the failure, logs it, and reports the key as absent so the user can simply paste it again.
+
+**The drawing is projected, not sent.** A `.lf` file is mostly geometry, and a real four-sheet set is over half a megabyte — far too much to put in a prompt, and almost none of it bears on "is this spelled right". `DiagramProjection` emits a compact line-per-thing format (devices with ports, connections with both ends, text annotations, cable types) that measures at about **14% of the file** — roughly 20k tokens for a 200-device drawing. The active sheet is read live and the rest from their parked JSON, the same split `ScheduleSource` makes.
+
+**Edits are proposed, checked, then applied.** The model returns an `answer` plus a list of `AiEdit`s covering labels, categories, port names and types, cable labels and types, text, sheet names, and — deliberately last — adding and deleting. Each edit names its target by a **positional handle** (`s0.n4`, `s0.c9`): not the node's `Id`, because ids do not survive a sheet switch (`LoadDiagramJson` builds fresh nodes and uses the JSON id only to wire links), whereas array position does. `Build` returns the values it described alongside the text, and the model is required to quote the current value in `from`; an edit whose `from` disagrees, or whose handle doesn't resolve, is shown struck through with the reason rather than applied to the wrong thing. Nothing touches the canvas until **Apply**: safe edits start ticked, destructive ones start unticked behind a ⚠.
+
+Applying groups accepted edits by sheet and visits each in turn, pushing **one undo snapshot per sheet**, then returns to the sheet you started on — so a document-wide fix is one Ctrl+Z per sheet rather than one per edit. Within a sheet every target is bound to a live object *before* anything mutates, because handles are positional and deleting `c3` would otherwise renumber every later cable mid-batch.
+
+**Providers are called over plain `HttpClient`**, not three SDKs: the Server project otherwise carries exactly one package reference, and each provider is about twenty lines of request building against one shape. Structured output is requested natively where the flag is safe across model versions (OpenAI `json_object`, Gemini `responseMimeType`) and asked for in the prompt everywhere; the parser is brace-matched and quote-aware regardless, and a malformed edit is dropped rather than half-applied. `max_tokens`/`temperature` are deliberately omitted on the OpenAI call — newer models reject both — and `thinking` is omitted on the Anthropic call, since current Claude models run adaptive thinking when it is absent and reject the retired `budget_tokens` shape. Claude's `stop_reason` is checked before its content, because a safety refusal arrives as HTTP 200.
 
 ### Code layout
 `Home.razor` still holds the page: markup, event handling, undo, sheet switching, and `.lf` serialization. What it no longer holds is anything that doesn't need the component — those moved to plain `.cs` files so they can be read, changed, and eventually tested on their own:
@@ -541,6 +565,8 @@ sudo apt-get update && sudo apt-get install -y dotnet-sdk-10.0
 - ✅ HTML export (Export → 🌐 Export HTML) — writes `connections.html`, a **single self-contained file** with no network dependencies: every sheet, pan/zoom, click-to-highlight a device's cables, and a search box, with the payload inlined so it can be emailed to a client or opened off a thumb drive on site. `HtmlWriter.Build` takes the **same JSON `SaveDiagram` writes**, not the live diagram — the save format already carries every sheet, port and link, so there is one serializer to keep correct rather than two, and it doubles as an `.lf` converter. Cable colors come from the document's own cable types, so the export matches what is on screen instead of a hardcoded palette
 - ✅ Device list export (Export → 📋 Device List (CSV)) — one row per device **on** the drawing across every sheet: manufacturer, model, the device's label, and the sheet it sits on. Deliberately not the Device Schedule, which groups identical devices into a quantity for ordering and so throws the labels away — the labels are the point here, since this is the list you check a rack or a room against. Rows sort by **tab position** then label (a sheet name would sort alphabetically, and nobody names tabs so they fall in walking order); blank labels sort last within their sheet
 - ✅ Tidy connection tags — **Tools → 🪄 Tidy Connection Tags** re-lays the label blocks left by broken connections so they stop sitting on top of each other. Each block is first placed relative to its *own* port, and nothing coordinates two blocks whose ports face each other across the same gap, so after Break All a source's right side and a sink's left side can drop a block on the same spot. This walks them left to right and gives each the nearest free place off its port, treating device blocks and every block already placed as occupied. Box and Line annotations are deliberately **not** obstacles — a Box is usually drawn *around* a run of equipment and can cover most of the sheet, which would push every tag off the drawing instead of into the gap beside its port. Candidates are ranked by grid steps rather than exact pixels, because columns of blocks read better on a drawing than a scatter that saves a few pixels of travel. With blocks selected it moves only those and leaves the rest as obstacles, so one crowded corner can be fixed without disturbing a layout placed by hand. One undo step either way
+
+- ✅ AI assistant (**🤖 AI** menu) — ask questions about the open drawing and have it propose changes. Bring your own key for **OpenAI, Claude or Gemini**; keys are stored per user, encrypted server-side with Data Protection, and never returned to the browser, so every provider call is made by the server on your behalf. The drawing is sent as a **projection** (~14% of the file) rather than the raw `.lf`, which is far too large for a prompt. Every proposed change is **validated against that projection before you see it** — the model must quote the value it thinks is there, and an edit that disagrees is shown with the reason instead of being applied — and nothing lands until you tick it and press Apply. Applied as one undo step per sheet touched
 
 ## Features Planned / Not Yet Implemented
 - ⬜ Nothing outstanding — see the git history for what shipped most recently

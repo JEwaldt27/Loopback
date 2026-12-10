@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Server;
 using Server.Services;
 
@@ -24,6 +25,27 @@ if (File.Exists(certPath) && File.Exists(keyPath))
 builder.Services.AddControllersWithViews();
 builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<FeatureRequestStore>();
+
+// Encryption at rest for the per-user AI provider keys (AiKeyStore).
+//
+// The key ring is pinned to <content root>/dpkeys rather than left on the default, which
+// on Linux is ~/.aspnet/DataProtection-Keys under whatever account the service happens to
+// run as. That default works until something about the account changes -- a different
+// systemd User=, a container without a home -- and then every stored key silently fails to
+// decrypt. Keeping the ring beside the data it protects means the two are backed up and
+// moved together, and dpkeys/ is excluded from publish in Server.csproj so a deploy can
+// never overwrite it.
+//
+// SetApplicationName pins the isolation identifier. Without it the name is derived from
+// the content root path, so moving or renaming the app directory would orphan the ring.
+builder.Services.AddDataProtection()
+    .PersistKeysToFileSystem(new DirectoryInfo(
+        Path.Combine(builder.Environment.ContentRootPath, "dpkeys")))
+    .SetApplicationName("Loopback");
+
+builder.Services.AddSingleton<AiKeyStore>();
+builder.Services.AddSingleton<AiClient>();
+builder.Services.AddHttpClient();
 
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>

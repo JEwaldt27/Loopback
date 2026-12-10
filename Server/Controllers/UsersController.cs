@@ -10,10 +10,12 @@ namespace Server.Controllers;
 public class UsersController : ControllerBase
 {
     private readonly UserStore _store;
+    private readonly AiKeyStore _aiKeys;
 
-    public UsersController(UserStore store)
+    public UsersController(UserStore store, AiKeyStore aiKeys)
     {
         _store = store;
+        _aiKeys = aiKeys;
     }
 
     public record CreateUserRequest(string Username, string Password, string Role);
@@ -60,6 +62,9 @@ public class UsersController : ControllerBase
             return BadRequest(new { error = "Can't delete the last remaining admin account." });
 
         var removed = await _store.DeleteAsync(username);
+        // Their saved AI provider keys go with the account. Leaving them behind would mean
+        // a later user of the same name silently inherited someone else's billable keys.
+        if (removed) await _aiKeys.DeleteAllForUserAsync(username);
         return removed ? Ok() : NotFound();
     }
 }

@@ -386,5 +386,11 @@ Server/feature-requests.json
 # Runtime device library (seeded from devices.seed.json on first run)
 Server/devices.json
 
+# Per-user AI provider API keys (encrypted) and the Data Protection key ring that
+# decrypts them. Committing either would be bad; committing both would put working
+# API keys in the repository. Server-owned runtime state, like users.json above.
+Server/ai-keys.json
+Server/dpkeys/
+
 # JetBrains Rider / IntelliJ project settings (per-developer, not source)
 .idea/
