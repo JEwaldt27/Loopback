@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -16,11 +17,16 @@ namespace Server.Services;
 /// code path, one place to fix, and no dependency to keep current for a feature whose
 /// providers all speak JSON over POST anyway.
 ///
-/// Structured output is requested natively where the provider has a flag that is safe
-/// across model versions (OpenAI's json_object, Gemini's responseMimeType) and asked for in
-/// the prompt everywhere. Parsing is defensive regardless: the model is allowed to be
-/// imperfect, but the user's drawing is not allowed to be damaged by it, so anything that
-/// doesn't parse is reported rather than guessed at.
+/// Output is constrained by a real JSON schema, not just a "give me JSON" flag, so the shape
+/// is enforced by the provider rather than hoped for: the operation name is an enum, so an
+/// invented one cannot come back, and every field has a type. The schema is sent in each
+/// provider's own dialect by <see cref="BuildSchema"/>.
+///
+/// But the user types the model name into a text box, and a model that predates structured
+/// output rejects the schema outright, so every request has a second form with the schema
+/// dropped and the request falls back to it on exactly that error (see
+/// <see cref="IsSchemaRejection"/>). The fallback is the reason the tolerant parser below
+/// stays: on the schema path the shape is guaranteed, on the fallback path it is not.
 /// </summary>
 public class AiClient
 {
@@ -42,14 +48,18 @@ public class AiClient
         string provider, string apiKey, string model, AiAskRequest req, CancellationToken ct)
     {
         var system = BuildSystemPrompt();
-        var user = BuildUserPrompt(req);
+        // Split in two because Anthropic caches by prefix: the drawing is the same on every
+        // question about it, the question is not. The other two providers get them joined.
+        var drawing = BuildDrawingBlock(req);
+        var question = BuildQuestionBlock(req);
+        var user = $"{drawing}\n\n{question}";
 
         try
         {
             var raw = provider switch
             {
                 AiProviders.OpenAi => await CallOpenAiAsync(apiKey, model, system, user, ct),
-                AiProviders.Anthropic => await CallAnthropicAsync(apiKey, model, system, user, ct),
+                AiProviders.Anthropic => await CallAnthropicAsync(apiKey, model, system, drawing, question, ct),
                 AiProviders.Gemini => await CallGeminiAsync(apiKey, model, system, user, ct),
                 _ => throw new InvalidOperationException($"Unknown provider '{provider}'."),
             };
@@ -123,6 +133,7 @@ When the user asks for something to be changed, return edits. Rules:
  - If nothing needs changing, return an empty edits array and say so in the answer.
  - Deleting is destructive and the user must opt in; only ever propose it when explicitly
    asked to remove something.
+ - Fields that do not apply to an operation are left null, or omitted.
 
 OPERATIONS
 {{ops}}
@@ -133,16 +144,96 @@ Reply with one JSON object and nothing else — no prose outside it, no markdown
 """;
     }
 
-    private static string BuildUserPrompt(AiAskRequest req) => $"""
+    /// <summary>
+    /// The stable half of the user turn. Identical for every question about the same drawing,
+    /// which is what lets Anthropic serve it from cache instead of re-reading it each time.
+    /// </summary>
+    private static string BuildDrawingBlock(AiAskRequest req) => $"""
 The user is currently looking at the sheet named "{req.ActiveSheet}". "this sheet" means
 that one; a question with no sheet mentioned may still concern the whole document.
 
 === DRAWING ===
 {req.Projection}
 === END DRAWING ===
-
-QUESTION: {req.Question}
 """;
+
+    private static string BuildQuestionBlock(AiAskRequest req) => $"QUESTION: {req.Question}";
+
+    // ---------------------------------------------------------------- output schema
+
+    private enum SchemaFlavour
+    {
+        /// <summary>OpenAI and Anthropic: unions allowed, every key required, no extra keys.</summary>
+        Strict,
+        /// <summary>Gemini's generateContent: plain JSON Schema, optional keys simply absent.</summary>
+        Plain,
+    }
+
+    /// <summary>
+    /// The response shape as JSON Schema, in one of two dialects.
+    ///
+    /// Strict mode (OpenAI's `strict: true`, and what Anthropic's docs show) requires every
+    /// property to appear in "required" and every object to set additionalProperties:false,
+    /// so an optional field is spelled as a nullable union rather than left out. Gemini's
+    /// generateContent schema is a narrower OpenAPI subset, so there the universally safe
+    /// subset is used instead — no unions, no additionalProperties — and optionality is
+    /// expressed the plain JSON Schema way, by leaving the key out of "required".
+    ///
+    /// Either way "op" is an enum of the operations we can actually apply, which is a
+    /// stronger guarantee than the prompt asking nicely: an invented operation can't come
+    /// back at all, rather than being filtered out after the fact.
+    /// </summary>
+    private static Dictionary<string, object?> BuildSchema(SchemaFlavour flavour)
+    {
+        bool strict = flavour == SchemaFlavour.Strict;
+
+        object Str() => strict ? new { type = new[] { "string", "null" } } : new { type = "string" };
+        object Num() => strict ? new { type = new[] { "integer", "null" } } : new { type = "integer" };
+
+        // Insertion order is the order the model sees, so the fields that matter lead.
+        var editProps = new Dictionary<string, object?>
+        {
+            ["op"] = new { type = "string", @enum = AiEditOps.All },
+            ["reason"] = new { type = "string" },
+            ["sheet"] = Str(),
+            ["node"] = Str(),
+            ["cable"] = Str(),
+            ["text"] = Str(),
+            ["port"] = Num(),
+            ["from"] = Str(),
+            ["to"] = Str(),
+            ["toNode"] = Str(),
+            ["toPort"] = Num(),
+            ["cableType"] = Str(),
+        };
+
+        var edit = new Dictionary<string, object?>
+        {
+            ["type"] = "object",
+            ["properties"] = editProps,
+            // Strict mode has no notion of an optional key: everything is required and the
+            // ones that don't apply come back null.
+            ["required"] = strict ? editProps.Keys.ToArray() : new[] { "op", "reason" },
+        };
+        if (strict) edit["additionalProperties"] = false;
+
+        var root = new Dictionary<string, object?>
+        {
+            ["type"] = "object",
+            ["properties"] = new Dictionary<string, object?>
+            {
+                ["answer"] = new { type = "string" },
+                ["edits"] = new Dictionary<string, object?>
+                {
+                    ["type"] = "array",
+                    ["items"] = edit,
+                },
+            },
+            ["required"] = new[] { "answer", "edits" },
+        };
+        if (strict) root["additionalProperties"] = false;
+        return root;
+    }
 
     // ---------------------------------------------------------------- providers
 
@@ -150,65 +241,146 @@ QUESTION: {req.Question}
 
     private async Task<Raw> CallOpenAiAsync(string key, string model, string system, string user, CancellationToken ct)
     {
-        var body = new Dictionary<string, object?>
+        var messages = new object[]
+        {
+            new { role = "system", content = system },
+            new { role = "user", content = user },
+        };
+
+        Dictionary<string, object?> Body(object? format) => new()
         {
             ["model"] = model,
-            ["messages"] = new object[]
-            {
-                new { role = "system", content = system },
-                new { role = "user", content = user },
-            },
-            // json_object rather than a json_schema: it is accepted by every chat model that
-            // supports structured output at all, where a schema is rejected by some. The
-            // prompt already pins the shape and the parser validates it.
-            ["response_format"] = new { type = "json_object" },
+            ["messages"] = messages,
+            ["response_format"] = format,
         };
         // No max_tokens and no temperature on purpose: newer models reject max_tokens (they
         // want max_completion_tokens) and reject any temperature but the default, and the
         // user picks the model here, so sending neither is what works across all of them.
 
-        using var client = NewClient();
-        using var msg = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");
-        msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        msg.Content = Json(body);
+        var withSchema = Body(new Dictionary<string, object?>
+        {
+            ["type"] = "json_schema",
+            ["json_schema"] = new Dictionary<string, object?>
+            {
+                ["name"] = "loopback_answer",
+                ["strict"] = true,
+                ["schema"] = BuildSchema(SchemaFlavour.Strict),
+            },
+        });
+        // json_object is the older, weaker flag: valid JSON but any shape. It is what every
+        // chat model that supports structured output at all accepts, so it is the fallback.
+        var plain = Body(new { type = "json_object" });
 
-        using var res = await client.SendAsync(msg, ct);
-        var text = await res.Content.ReadAsStringAsync(ct);
-        if (!res.IsSuccessStatusCode) return new Raw("", ProviderError("OpenAI", res.StatusCode, text));
+        var a = await SendAsync(
+            "https://api.openai.com/v1/chat/completions",
+            m => m.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key),
+            withSchema, plain, "OpenAI", ct);
 
-        using var doc = JsonDocument.Parse(text);
+        if (!a.Ok) return new Raw("", ProviderError("OpenAI", a.Code, a.Body));
+
+        using var doc = JsonDocument.Parse(a.Body);
         var choice = doc.RootElement.GetProperty("choices")[0];
         if (choice.TryGetProperty("finish_reason", out var fr) && fr.GetString() == "length")
             return new Raw("", "OpenAI cut the answer short (token limit). Try a narrower question.");
-        return new Raw(choice.GetProperty("message").GetProperty("content").GetString() ?? "", null);
+
+        var message = choice.GetProperty("message");
+        // A schema request can come back as a refusal instead of content.
+        if (message.TryGetProperty("refusal", out var refusal) &&
+            refusal.ValueKind == JsonValueKind.String && refusal.GetString() is { Length: > 0 } rf)
+            return new Raw("", $"OpenAI declined to answer this one: {rf}");
+
+        return new Raw(message.GetProperty("content").GetString() ?? "", null);
     }
 
-    private async Task<Raw> CallAnthropicAsync(string key, string model, string system, string user, CancellationToken ct)
+    private async Task<Raw> CallAnthropicAsync(
+        string key, string model, string system, string drawing, string question, CancellationToken ct)
     {
-        var body = new Dictionary<string, object?>
-        {
-            ["model"] = model,
-            // Required by this API. 8k is far more than an answer plus a page of edits, and
-            // small enough that a non-streaming request stays inside the HTTP timeout.
-            ["max_tokens"] = 8000,
-            ["system"] = system,
-            ["messages"] = new object[] { new { role = "user", content = user } },
-        };
+        // Required by this API. 8k is far more than an answer plus a page of edits, and
+        // small enough that a non-streaming request stays inside the HTTP timeout.
+        const int MaxTokens = 8000;
+
         // Thinking is deliberately not set: on current Claude models omitting it runs
         // adaptive thinking, and the models that removed budget_tokens reject the old shape.
 
-        using var client = NewClient();
-        using var msg = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages");
-        msg.Headers.Add("x-api-key", key);
-        msg.Headers.Add("anthropic-version", "2023-06-01");
-        msg.Content = Json(body);
+        // Cached form. Caching is prefix-based and the render order is system then messages,
+        // so a breakpoint at the end of the drawing covers the system prompt and the drawing
+        // together, and the question — the only part that changes per ask — falls outside it.
+        // The system prompt gets its own breakpoint as well so that it still hits when the
+        // drawing changes. Both are well inside the four-breakpoint limit.
+        var withSchema = new Dictionary<string, object?>
+        {
+            ["model"] = model,
+            ["max_tokens"] = MaxTokens,
+            ["system"] = new object[]
+            {
+                new Dictionary<string, object?>
+                {
+                    ["type"] = "text",
+                    ["text"] = system,
+                    ["cache_control"] = new { type = "ephemeral" },
+                },
+            },
+            ["messages"] = new object[]
+            {
+                new Dictionary<string, object?>
+                {
+                    ["role"] = "user",
+                    ["content"] = new object[]
+                    {
+                        new Dictionary<string, object?>
+                        {
+                            ["type"] = "text",
+                            ["text"] = drawing,
+                            ["cache_control"] = new { type = "ephemeral" },
+                        },
+                        new Dictionary<string, object?> { ["type"] = "text", ["text"] = question },
+                    },
+                },
+            },
+            ["output_config"] = new Dictionary<string, object?>
+            {
+                ["format"] = new Dictionary<string, object?>
+                {
+                    ["type"] = "json_schema",
+                    ["schema"] = BuildSchema(SchemaFlavour.Strict),
+                },
+            },
+        };
 
-        using var res = await client.SendAsync(msg, ct);
-        var text = await res.Content.ReadAsStringAsync(ct);
-        if (!res.IsSuccessStatusCode) return new Raw("", ProviderError("Claude", res.StatusCode, text));
+        // The fallback drops the schema AND the cache blocks, back to plain strings: it is
+        // the request shape that was known to work before any of this was added, so a model
+        // that rejects either field still answers.
+        var plain = new Dictionary<string, object?>
+        {
+            ["model"] = model,
+            ["max_tokens"] = MaxTokens,
+            ["system"] = system,
+            ["messages"] = new object[] { new { role = "user", content = $"{drawing}\n\n{question}" } },
+        };
 
-        using var doc = JsonDocument.Parse(text);
+        var a = await SendAsync(
+            "https://api.anthropic.com/v1/messages",
+            m =>
+            {
+                m.Headers.Add("x-api-key", key);
+                m.Headers.Add("anthropic-version", "2023-06-01");
+            },
+            withSchema, plain, "Claude", ct);
+
+        if (!a.Ok) return new Raw("", ProviderError("Claude", a.Code, a.Body));
+
+        using var doc = JsonDocument.Parse(a.Body);
         var root = doc.RootElement;
+
+        // Worth a log line: it is the only way to tell whether caching is actually paying,
+        // and a silent cache miss on every call looks exactly like a working cache.
+        if (root.TryGetProperty("usage", out var usage))
+        {
+            int read = usage.TryGetProperty("cache_read_input_tokens", out var r) ? r.GetInt32() : 0;
+            int wrote = usage.TryGetProperty("cache_creation_input_tokens", out var w) ? w.GetInt32() : 0;
+            if (read > 0 || wrote > 0)
+                _log.LogInformation("Claude prompt cache: {Read} tokens read, {Wrote} written.", read, wrote);
+        }
 
         // A safety classifier can decline with HTTP 200, so stop_reason is checked before
         // the content is read rather than after it comes back empty.
@@ -232,26 +404,32 @@ QUESTION: {req.Question}
 
     private async Task<Raw> CallGeminiAsync(string key, string model, string system, string user, CancellationToken ct)
     {
-        var body = new Dictionary<string, object?>
+        Dictionary<string, object?> Body(object genConfig) => new()
         {
             ["systemInstruction"] = new { parts = new[] { new { text = system } } },
             ["contents"] = new object[] { new { role = "user", parts = new[] { new { text = user } } } },
-            ["generationConfig"] = new { responseMimeType = "application/json" },
+            ["generationConfig"] = genConfig,
         };
 
-        using var client = NewClient();
+        var withSchema = Body(new Dictionary<string, object?>
+        {
+            ["responseMimeType"] = "application/json",
+            ["responseSchema"] = BuildSchema(SchemaFlavour.Plain),
+        });
+        var plain = Body(new { responseMimeType = "application/json" });
+
         // The model name goes in the path, so it is escaped — it comes from a text box.
         var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
-        using var msg = new HttpRequestMessage(HttpMethod.Post, url);
-        // Header rather than ?key=, so the key never lands in a URL, a log line or a referrer.
-        msg.Headers.Add("x-goog-api-key", key);
-        msg.Content = Json(body);
 
-        using var res = await client.SendAsync(msg, ct);
-        var text = await res.Content.ReadAsStringAsync(ct);
-        if (!res.IsSuccessStatusCode) return new Raw("", ProviderError("Gemini", res.StatusCode, text));
+        var a = await SendAsync(
+            url,
+            // Header rather than ?key=, so the key never lands in a URL, a log line or a referrer.
+            m => m.Headers.Add("x-goog-api-key", key),
+            withSchema, plain, "Gemini", ct);
 
-        using var doc = JsonDocument.Parse(text);
+        if (!a.Ok) return new Raw("", ProviderError("Gemini", a.Code, a.Body));
+
+        using var doc = JsonDocument.Parse(a.Body);
         if (!doc.RootElement.TryGetProperty("candidates", out var cands) || cands.GetArrayLength() == 0)
             return new Raw("", "Gemini returned no answer — usually its safety filter. Try rephrasing.");
 
@@ -264,6 +442,98 @@ QUESTION: {req.Question}
         foreach (var part in cand.GetProperty("content").GetProperty("parts").EnumerateArray())
             if (part.TryGetProperty("text", out var pt)) sb.Append(pt.GetString());
         return new Raw(sb.ToString(), null);
+    }
+
+    // ---------------------------------------------------------------- sending
+
+    private readonly record struct Attempt(bool Ok, HttpStatusCode Code, string Body, TimeSpan? RetryAfter);
+
+    /// <summary>
+    /// Posts <paramref name="body"/>, and on the two failures that are worth another go
+    /// tries once more:
+    ///
+    ///  - the model rejected the output schema, so <paramref name="fallbackBody"/> (the same
+    ///    request without it) is sent instead. The user types the model name, so this is a
+    ///    normal thing to meet rather than a bug.
+    ///  - a rate limit or a transient server error, which is retried after the provider's
+    ///    own Retry-After.
+    ///
+    /// One retry each, not a loop: someone is sitting watching a spinner, and a provider that
+    /// is down stays down for longer than they will wait.
+    /// </summary>
+    private async Task<Attempt> SendAsync(
+        string url, Action<HttpRequestMessage> auth,
+        object body, object fallbackBody, string provider, CancellationToken ct)
+    {
+        using var client = NewClient();
+
+        var a = await PostWithRateLimitRetryAsync(client, url, auth, body, provider, ct);
+        if (a.Ok || !IsSchemaRejection(a)) return a;
+
+        _log.LogInformation(
+            "{Provider} rejected the output schema ({Code}); retrying without it.", provider, (int)a.Code);
+        return await PostWithRateLimitRetryAsync(client, url, auth, fallbackBody, provider, ct);
+    }
+
+    private async Task<Attempt> PostWithRateLimitRetryAsync(
+        HttpClient client, string url, Action<HttpRequestMessage> auth,
+        object body, string provider, CancellationToken ct)
+    {
+        var a = await PostOnceAsync(client, url, auth, body, ct);
+        if (a.Ok || !IsTransient(a.Code)) return a;
+
+        var wait = a.RetryAfter ?? TimeSpan.FromSeconds(2);
+        // A long Retry-After is the provider saying "not for a while": waiting it out behind
+        // a spinner is worse than saying so, and the message already explains a 429.
+        if (wait > TimeSpan.FromSeconds(20)) return a;
+        if (wait < TimeSpan.Zero) wait = TimeSpan.FromSeconds(2);
+
+        _log.LogInformation(
+            "{Provider} returned {Code}; retrying once in {Seconds:0.#}s.", provider, (int)a.Code, wait.TotalSeconds);
+        await Task.Delay(wait, ct);
+        return await PostOnceAsync(client, url, auth, body, ct);
+    }
+
+    private static async Task<Attempt> PostOnceAsync(
+        HttpClient client, string url, Action<HttpRequestMessage> auth, object body, CancellationToken ct)
+    {
+        // A request message and its content are single-use, so each attempt builds its own.
+        using var msg = new HttpRequestMessage(HttpMethod.Post, url);
+        auth(msg);
+        msg.Content = Json(body);
+
+        using var res = await client.SendAsync(msg, ct);
+        var text = await res.Content.ReadAsStringAsync(ct);
+
+        var retry = res.Headers.RetryAfter?.Delta
+                    ?? (res.Headers.RetryAfter?.Date is { } when
+                        ? when - DateTimeOffset.UtcNow
+                        : null);
+        return new Attempt(res.IsSuccessStatusCode, res.StatusCode, text, retry);
+    }
+
+    /// <summary>Rate limits and the server-side blips, including Anthropic's 529 overloaded.</summary>
+    private static bool IsTransient(HttpStatusCode code) =>
+        (int)code is 429 or 500 or 502 or 503 or 504 or 529;
+
+    /// <summary>
+    /// Whether the failure looks like "I don't understand that schema" rather than something
+    /// a retry can't help. Deliberately matched on the field names we added rather than on a
+    /// provider's wording, which none of them promise to keep.
+    /// </summary>
+    private static bool IsSchemaRejection(Attempt a)
+    {
+        if ((int)a.Code is not (400 or 422)) return false;
+
+        foreach (var marker in new[]
+                 {
+                     "response_format", "json_schema", "output_config",
+                     "responseSchema", "response_schema", "cache_control", "schema",
+                 })
+        {
+            if (a.Body.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     private HttpClient NewClient()
@@ -283,7 +553,7 @@ QUESTION: {req.Question}
     /// credit, a model that doesn't exist — all arrive as a message field, and saying which
     /// is much more use than "400 Bad Request".
     /// </summary>
-    private static string ProviderError(string name, System.Net.HttpStatusCode code, string body)
+    private static string ProviderError(string name, HttpStatusCode code, string body)
     {
         string? detail = null;
         try
@@ -312,10 +582,13 @@ QUESTION: {req.Question}
     // ---------------------------------------------------------------- parsing
 
     /// <summary>
-    /// Turns the model's reply into an answer and a list of edits. Tolerant of a markdown
-    /// fence and of prose either side of the object, because the providers differ in how
-    /// strictly they honour "JSON only" — but never tolerant of a malformed edit, which is
-    /// dropped rather than half-applied.
+    /// Turns the model's reply into an answer and a list of edits.
+    ///
+    /// On the schema path the shape is guaranteed and this is a straight read. It stays
+    /// tolerant anyway — a markdown fence, prose either side of the object, a missing field —
+    /// because of the fallback above: when a model rejects the schema the reply is only as
+    /// well-formed as the prompt persuaded it to be. Never tolerant of a malformed edit,
+    /// though, which is dropped rather than half-applied.
     /// </summary>
     private AiAskResponse ParseAnswer(string text, string model)
     {
